@@ -52,6 +52,9 @@ html,body,#vmap{margin:0;width:100%;height:100%;overflow:hidden;font-family:"Mal
   <label><input type="checkbox" data-l="outside"><span class="sw" style="background:#fff;border:1px solid #999"></span>대지 밖 도면 (토목·현황)</label>
   <label><input type="checkbox" data-l="parcel"><span class="sw" style="background:#fff;border:1px solid #999"></span>지적 (연속지적도)</label>
   <div><button data-v="top">수직</button><button data-v="sw">남서 조감</button><button data-v="se">남동 조감</button><button data-v="drv">충절로 운전자 시점</button></div>
+  <h4>측정</h4>
+  <div class="alts"><button id="mBtn" style="border-color:#d81b60">두 점 측정</button><button id="mClr">지우기</button></div>
+  <div id="mOut" class="note" style="margin-top:3px">버튼을 누른 뒤 지도에서 두 곳을 찍으면 수평거리·높이차·경사를 보여줍니다. 지형은 현재 선택한 절토 전/후 기준이고, 건물·옹벽 위를 찍으면 그 윗면 높이로 잽니다.</div>
   <div class="note">※ 도면은 측량도 지적선을 연속지적도에 맞춰 위치를 잡았습니다(중앙 오차 약 7cm). 시거는 평면선형만 기준으로 계산했고, 종단경사와 장애물은 반영하지 않았습니다.</div>
   <div id="status">로딩 중...</div>
   </div>
@@ -215,6 +218,37 @@ window.addEventListener('load',async()=>{
                se:[SITE.lon+0.0026,SITE.lat-0.0026,170,-40,-28],drv:[SITE.lon+0.0016,SITE.lat-0.00035,4,-98,-3]};
   const fly=k=>{const[x,y,z,h,p]=views[k]; V.camera.flyTo({destination:C.Cartesian3.fromDegrees(x,y,z+76),orientation:{heading:C.Math.toRadians(h),pitch:C.Math.toRadians(p),roll:0},duration:1.5})};
   document.querySelectorAll('[data-v]').forEach(bn=>bn.onclick=()=>fly(bn.dataset.v));
+  // ── 두 점 측정: 수평거리·높이차·경사 ──
+  const M={on:false,pts:[],ents:[]}, mBtn=document.getElementById('mBtn'), mOut=document.getElementById('mOut');
+  const mClear=()=>{M.ents.forEach(e=>V.entities.remove(e));M.ents=[];M.pts=[]};
+  const mSet=on=>{M.on=on;mBtn.style.background=on?'#d81b60':'#fff';mBtn.style.color=on?'#fff':'';mBtn.textContent=on?'측정 중 (지도 터치)':'두 점 측정'};
+  mBtn.onclick=()=>{mSet(!M.on); if(M.on){mClear();mOut.textContent='첫 번째 지점을 찍으세요.'}};
+  document.getElementById('mClr').onclick=()=>{mClear();mOut.textContent='측정값을 지웠습니다.'};
+  const pickAt=sp=>{let c;
+    try{ if(V.scene.pickPositionSupported){const o=V.scene.pick(sp); if(o) c=V.scene.pickPosition(sp);} }catch(e){}
+    if(!c) c=V.scene.globe.pick(V.camera.getPickRay(sp),V.scene);
+    return c;};
+  const fmt=(v,d=1)=>v.toFixed(d);
+  const hnd=new C.ScreenSpaceEventHandler(V.scene.canvas);
+  hnd.setInputAction(ev=>{ if(!M.on) return;
+    const c=pickAt(ev.position); if(!c) return;
+    if(M.pts.length===2) mClear();
+    const g=C.Cartographic.fromCartesian(c); M.pts.push(g);
+    const col=C.Color.fromCssColorString('#d81b60');
+    M.ents.push(V.entities.add({position:c,point:{pixelSize:10,color:col,outlineColor:C.Color.WHITE,outlineWidth:2,disableDepthTestDistance:Number.POSITIVE_INFINITY},
+      label:{text:(M.pts.length===1?'①':'②')+' '+fmt(g.height,2)+'m',font:'bold 13px Malgun Gothic',fillColor:C.Color.WHITE,outlineColor:col,outlineWidth:4,
+        style:C.LabelStyle.FILL_AND_OUTLINE,pixelOffset:new C.Cartesian2(0,-18),disableDepthTestDistance:Number.POSITIVE_INFINITY}}));
+    if(M.pts.length===1){mOut.textContent='① 표고 '+fmt(g.height,2)+'m · 두 번째 지점을 찍으세요.';return}
+    const [a,b]=M.pts, geo=new C.EllipsoidGeodesic(a,b), L=geo.surfaceDistance, dh=b.height-a.height;
+    const pct=L>0?dh/L*100:0, deg=Math.atan2(Math.abs(dh),L)*180/Math.PI, sl=Math.hypot(L,dh);
+    const p1=C.Cartesian3.fromRadians(a.longitude,a.latitude,a.height+0.3), p2=C.Cartesian3.fromRadians(b.longitude,b.latitude,b.height+0.3);
+    M.ents.push(V.entities.add({polyline:{positions:[p1,p2],width:3,material:new C.PolylineDashMaterialProperty({color:col,dashLength:12}),depthFailMaterial:new C.PolylineDashMaterialProperty({color:col.withAlpha(0.5),dashLength:12})}}));
+    const mid=C.Cartesian3.midpoint(p1,p2,new C.Cartesian3());
+    const txt=`수평 ${fmt(L)}m · 높이차 ${dh>=0?'+':''}${fmt(dh,2)}m\n경사 ${fmt(Math.abs(pct))}% (${fmt(deg)}°, 1:${Math.abs(dh)>0.01?fmt(L/Math.abs(dh)):'∞'})`;
+    M.ents.push(V.entities.add({position:mid,label:{text:txt,font:'bold 13px Malgun Gothic',fillColor:C.Color.WHITE,showBackground:true,
+      backgroundColor:C.Color.fromCssColorString('#880e4f').withAlpha(0.85),pixelOffset:new C.Cartesian2(0,-12),disableDepthTestDistance:Number.POSITIVE_INFINITY}}));
+    mOut.innerHTML=`<b style="color:#d81b60">① ${fmt(a.height,2)}m → ② ${fmt(b.height,2)}m</b><br>수평거리 <b>${fmt(L,2)}m</b> · 높이차 <b>${dh>=0?'+':''}${fmt(dh,2)}m</b> · 사거리 ${fmt(sl,2)}m<br>경사 <b>${fmt(Math.abs(pct),1)}%</b> (${fmt(deg,1)}°) · 다시 찍으면 새로 잽니다.`;
+  },C.ScreenSpaceEventType.LEFT_CLICK);
   function showAlt(a){
     for(const k in altEnts) altEnts[k].forEach(e=>e.show=(a==='ALL'||a===k));
     document.querySelectorAll('[data-a]').forEach(bn=>{const on=bn.dataset.a===a; bn.classList.toggle('on',on); bn.style.background=on?(ALT[bn.dataset.a]?.color||'#555'):'#fff'});
